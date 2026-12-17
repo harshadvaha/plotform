@@ -89,6 +89,7 @@ p{margin:0}
 
 /* stage */
 .build{position:relative;height:860vh}
+@media (pointer:coarse){.build{height:620vh}}   /* touch: a flick covers more ground than a wheel notch, so the track is shorter (about one swipe per stage) */
 .stage{position:sticky;top:0;height:100vh;height:100svh;overflow:hidden;background:var(--paper)}
 #gl,#ink{position:absolute;inset:0;width:100%;height:100%;display:block}
 #ink{pointer-events:none}
@@ -1558,6 +1559,35 @@ const warmQ = [];
     lightCfg = -1; shadowSig = '';   // the real frame re-applies lights and re-renders the shadow map
   }))); }
 
+/* ---------- touch input + momentum brake ----------
+   A hard fling through the animation carried its momentum (boosted by repeated flicks) straight through the
+   rest of the page. On touch screens a fling that reaches the end of the animation stops there; the next swipe
+   continues freely. Coming back up, a fling stops at the finished house the same way. Taps and link scrolls
+   are never stopped: only a scroll that follows a finger drag counts. */
+let fingerDown = false, dragged = false, touchEndAt = 0, lastScrollAt = 0, sY = scrollY, sT = performance.now(), vel = 0, ty0 = 0;
+addEventListener('touchstart', e => { fingerDown = true; dragged = false; ty0 = e.touches[0].clientY; }, { passive: true, capture: true });
+addEventListener('touchmove', e => { if(Math.abs(e.touches[0].clientY - ty0) > 10) dragged = true; }, { passive: true, capture: true });
+const lift = e => { if(!e.touches.length){ fingerDown = false; touchEndAt = performance.now(); } };
+addEventListener('touchend', lift, { passive: true, capture: true }); addEventListener('touchcancel', lift, { passive: true, capture: true });
+const endY = () => Math.round(build.offsetTop + build.offsetHeight - innerHeight);   // where the animation reaches 1
+function brake(y){
+  dragged = false; const de = document.documentElement;
+  de.style.scrollBehavior = 'auto'; de.style.overflow = 'hidden';   // a non-scrollable root ends the fling in Chrome and Safari
+  scrollTo(0, y); sY = y;
+  requestAnimationFrame(() => requestAnimationFrame(() => { de.style.overflow = ''; de.style.scrollBehavior = ''; }));
+}
+addEventListener('scroll', () => {
+  const now = performance.now(), y = scrollY, dt = now - sT;
+  if(dt > 0){ const v = (y - sY) / dt; vel = dt > 100 ? v : vel * .4 + v * .6; }
+  lastScrollAt = now;
+  if(touch && !reduce && dragged && !fingerDown && now - touchEndAt < 3000){
+    const E = endY();
+    if(vel > .1 && sY < E - 2 && y + vel * 34 >= E) brake(E);          // going down: stop a frame or two early, inside the pinned stage, so the jump is invisible
+    else if(vel < -.1 && sY > E + 2 && y <= E) brake(E);               // coming up: stop just after entering the stage, also invisible
+  }
+  sY = scrollY; sT = now;
+}, { passive: true });
+
 /* ---------- loop ---------- */
 let target = 0, cur = 0, last = -1, dirty = true, drawT = reduce ? 1 : 0, t0 = performance.now(), prevT = t0, capI = -1, prevRendered = false;
 const railFill = $('#railFill'), cue = $('#cue'), sheetNo = $('#sheetNo'), sheetName = $('#sheetName'), sheetScale = $('#sheetScale');
@@ -1573,12 +1603,12 @@ function ui(p){
 function frame(now){
   const interval = now - prevT, dt = Math.min(.05, interval / 1000); prevT = now;
   target = scrollP();
-  const k = reduce ? 1 : 1 - Math.pow(1 - .085, dt * 60);
+  const k = reduce ? 1 : 1 - Math.pow(1 - (touch ? .16 : .085), dt * 60);
   cur += (target - cur) * k; if(Math.abs(target - cur) < 4e-5) cur = target;   // 4e-5 of the sequence is under half a pixel of scroll
   let animInk = false;
   if(drawT < 1){ drawT = clamp((now - t0 - 250) / 2600); animInk = true; }
   let warmed = false;
-  if(warmQ.length && (drawT >= 1 || target > .01)){ warmQ.shift()(); warmed = dirty = true; }
+  if(warmQ.length && drawT >= 1 && !fingerDown && now - lastScrollAt > 220 && cur === target){ warmQ.shift()(); warmed = dirty = true; }   // compile only while nothing moves: on phones each slice is a visible freeze
   if(zoom || (vv && vv.scale > 1.02)) updateZoom(false);   // pinch-zoomed: follow panning
   const render = cur !== last || dirty || animInk;
   if(render){
@@ -1586,7 +1616,7 @@ function frame(now){
     placeCamera(cur); applyScene(cur); renderer.render(scene, camera);
     if(cur < .33 || !inkCleared){ updateAffine(); drawInk(cur, eio(drawT)); }
     ui(cur); last = cur; dirty = false; lastMove = now;
-  } else if(!sharp && !warmQ.length && now - lastMove > 160){
+  } else if(!sharp && !warmQ.length && !fingerDown && now - lastMove > 160){   // finger still on the glass = mid-swipe: stay at moving size, no reallocation
     sharp = true;   // at rest: one frame at full screen density
     if(applyGL(restK())){ placeCamera(cur); applyScene(cur); renderer.render(scene, camera); }
   }
